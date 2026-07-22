@@ -4,6 +4,11 @@ All notable changes to the "vscode-acp" extension will be documented in this fil
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.3.1] - 2026-07-22
+
+### Fixed
+- **Local agent mode**: spawning the agent no longer fails with `spawn cmd.exe ENOENT` (Windows) in remote windows. The remote workspace path was being passed as the *local* child-process cwd; the agent is now spawned without a cwd when the workspace path does not exist locally, while the ACP session cwd still carries the remote path.
+
 ## [0.3.0] - 2026-07-22
 
 ### Added

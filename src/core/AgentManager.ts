@@ -79,6 +79,17 @@ export class AgentManager extends EventEmitter {
     const id = `agent_${this.nextId++}`;
     log(`Spawning agent "${name}" (${id}): ${config.command} ${(config.args || []).join(' ')}`);
 
+    // The agent is a LOCAL child process — its cwd must exist on this
+    // machine. In remote windows the workspace cwd is a path on the remote
+    // (e.g. /workspace/project in a container), which does not exist here;
+    // node's spawn would fail with a misleading ENOENT (on Windows it is
+    // reported against cmd.exe). The remote path still reaches the agent as
+    // the ACP session cwd — it just must not be used as the spawn cwd.
+    if (cwd && !existsSync(cwd)) {
+      log(`Spawn cwd "${cwd}" does not exist locally (remote workspace?) — spawning without cwd`);
+      cwd = undefined;
+    }
+
     const child = (() => {
       if (process.platform === 'win32') {
         // On Windows, commands like npx are batch scripts (.cmd) that require
