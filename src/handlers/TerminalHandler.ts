@@ -15,10 +15,20 @@ import type {
 } from '@agentclientprotocol/sdk';
 
 import { spawn, ChildProcess } from 'node:child_process';
+import { isUiExtensionInRemoteWindow, resolveWorkspacePath } from '../utils/RemoteUri';
+
+/** How long to wait for shell integration to activate in a fresh terminal. */
+const SHELL_INTEGRATION_TIMEOUT_MS = 8000;
+/** Grace period between Ctrl+C and force-disposing the terminal on kill. */
+const KILL_GRACE_MS = 3000;
 
 interface ManagedTerminal {
   id: string;
-  process: ChildProcess;
+  /** Local backend: the spawned child process. */
+  process?: ChildProcess;
+  /** Remote backend: the VS Code terminal + shell execution. */
+  vsTerminal?: vscode.Terminal;
+  execution?: vscode.TerminalShellExecution;
   output: string;
   truncated: boolean;
   outputByteLimit: number;
@@ -26,18 +36,176 @@ interface ManagedTerminal {
   exitSignal: string | null;
   exited: boolean;
   exitPromise: Promise<void>;
-  vsTerminal?: vscode.Terminal;
 }
 
 /**
  * Manages terminals that ACP agents request (terminal/create, terminal/output, etc.).
- * Uses real child processes for capturing output, with VS Code terminals for display.
+ *
+ * Two backends:
+ * - Local windows: real child processes (full-fidelity output + exit codes),
+ *   with a VS Code pseudoterminal for display.
+ * - UI extension host in a remote window (Remote-SSH / containers /
+ *   Kubernetes / WSL): commands must run in the *remote* workspace, which the
+ *   local extension host cannot reach with child_process. We instead create a
+ *   real integrated terminal (VS Code runs it on the remote) and drive it
+ *   through the terminal shell integration API (VS Code >= 1.93), which
+ *   provides output capture and exit codes.
  */
 export class TerminalHandler {
   private terminals: Map<string, ManagedTerminal> = new Map();
   private nextId = 1;
 
   async createTerminal(params: CreateTerminalRequest): Promise<CreateTerminalResponse> {
+    if (isUiExtensionInRemoteWindow()) {
+      return this.createRemoteTerminal(params);
+    }
+    return this.createLocalTerminal(params);
+  }
+
+  // -------------------------------------------------------------------
+  // Remote backend (shell integration)
+  // -------------------------------------------------------------------
+
+  private async createRemoteTerminal(params: CreateTerminalRequest): Promise<CreateTerminalResponse> {
+    const terminalId = `term_${this.nextId++}`;
+    const outputByteLimit = params.outputByteLimit ?? 1024 * 1024; // 1MB default
+
+    log(`createTerminal (remote): ${params.command} ${(params.args || []).join(' ')} (id=${terminalId})`);
+
+    const env: Record<string, string> = {};
+    if (params.env) {
+      for (const v of params.env) {
+        env[v.name] = v.value;
+      }
+    }
+
+    const vsTerminal = vscode.window.createTerminal({
+      name: `ACP: ${params.command}`,
+      cwd: params.cwd ? resolveWorkspacePath(params.cwd) : undefined,
+      env: Object.keys(env).length > 0 ? env : undefined,
+      isTransient: true,
+    });
+    vsTerminal.show(true);
+
+    let shellIntegration: vscode.TerminalShellIntegration;
+    try {
+      shellIntegration = await this.waitForShellIntegration(vsTerminal);
+    } catch (e) {
+      vsTerminal.dispose();
+      throw e;
+    }
+
+    const execution = (params.args && params.args.length > 0)
+      ? shellIntegration.executeCommand(params.command, params.args)
+      : shellIntegration.executeCommand(params.command);
+
+    const managed: ManagedTerminal = {
+      id: terminalId,
+      vsTerminal,
+      execution,
+      output: '',
+      truncated: false,
+      outputByteLimit,
+      exitCode: null,
+      exitSignal: null,
+      exited: false,
+      exitPromise: Promise.resolve(), // replaced below
+    };
+
+    // Exit promise: resolved by shell-integration end event, or by the
+    // terminal being closed (user or dispose).
+    managed.exitPromise = new Promise<void>((resolve) => {
+      const endListener = vscode.window.onDidEndTerminalShellExecution((e) => {
+        if (e.execution === execution && !managed.exited) {
+          managed.exitCode = typeof e.exitCode === 'number' ? e.exitCode : null;
+          managed.exited = true;
+          endListener.dispose();
+          closeListener.dispose();
+          resolve();
+        }
+      });
+      const closeListener = vscode.window.onDidCloseTerminal((t) => {
+        if (t === vsTerminal && !managed.exited) {
+          managed.exitCode = t.exitStatus?.code ?? null;
+          managed.exited = true;
+          endListener.dispose();
+          closeListener.dispose();
+          resolve();
+        }
+      });
+    });
+
+    // Output capture: stream from the shell execution, truncating from the
+    // beginning when over the byte limit (same policy as the local backend).
+    void (async () => {
+      try {
+        for await (const chunk of execution.read()) {
+          managed.output += chunk;
+          const byteLength = Buffer.byteLength(managed.output, 'utf-8');
+          if (byteLength > managed.outputByteLimit) {
+            const excess = byteLength - managed.outputByteLimit;
+            let cutPoint = 0;
+            let bytes = 0;
+            for (let i = 0; i < managed.output.length; i++) {
+              bytes += Buffer.byteLength(managed.output[i], 'utf-8');
+              if (bytes >= excess) {
+                cutPoint = i + 1;
+                break;
+              }
+            }
+            managed.output = managed.output.substring(cutPoint);
+            managed.truncated = true;
+          }
+        }
+      } catch (e) {
+        logError(`Terminal ${terminalId} output stream error`, e);
+      }
+    })();
+
+    this.terminals.set(terminalId, managed);
+    return { terminalId };
+  }
+
+  private waitForShellIntegration(terminal: vscode.Terminal): Promise<vscode.TerminalShellIntegration> {
+    if (terminal.shellIntegration) {
+      return Promise.resolve(terminal.shellIntegration);
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        listener.dispose();
+        closeListener.dispose();
+        reject(new Error(
+          'Terminal shell integration did not activate within '
+          + `${SHELL_INTEGRATION_TIMEOUT_MS / 1000}s. Commands cannot be run in the remote `
+          + 'workspace without it. Ensure the remote shell supports VS Code shell '
+          + 'integration (bash/zsh/fish/pwsh) and that it is not disabled via '
+          + 'terminal.integrated.shellIntegration.enabled.',
+        ));
+      }, SHELL_INTEGRATION_TIMEOUT_MS);
+      const listener = vscode.window.onDidChangeTerminalShellIntegration((e) => {
+        if (e.terminal === terminal) {
+          clearTimeout(timer);
+          listener.dispose();
+          closeListener.dispose();
+          resolve(e.shellIntegration);
+        }
+      });
+      const closeListener = vscode.window.onDidCloseTerminal((t) => {
+        if (t === terminal) {
+          clearTimeout(timer);
+          listener.dispose();
+          closeListener.dispose();
+          reject(new Error('Terminal closed before shell integration activated.'));
+        }
+      });
+    });
+  }
+
+  // -------------------------------------------------------------------
+  // Local backend (child processes)
+  // -------------------------------------------------------------------
+
+  private async createLocalTerminal(params: CreateTerminalRequest): Promise<CreateTerminalResponse> {
     const terminalId = `term_${this.nextId++}`;
     const outputByteLimit = params.outputByteLimit ?? 1024 * 1024; // 1MB default
 
@@ -152,6 +320,10 @@ export class TerminalHandler {
     return { terminalId };
   }
 
+  // -------------------------------------------------------------------
+  // Backend-agnostic ACP methods
+  // -------------------------------------------------------------------
+
   async terminalOutput(params: TerminalOutputRequest): Promise<TerminalOutputResponse> {
     const managed = this.terminals.get(params.terminalId);
     if (!managed) {
@@ -194,7 +366,7 @@ export class TerminalHandler {
     }
 
     try {
-      managed.process.kill('SIGTERM');
+      this.killManaged(managed);
     } catch (e) {
       logError(`Failed to kill terminal ${params.terminalId}`, e);
     }
@@ -213,7 +385,7 @@ export class TerminalHandler {
     // Kill if still running
     if (!managed.exited) {
       try {
-        managed.process.kill('SIGTERM');
+        this.killManaged(managed);
       } catch {
         // ignore
       }
@@ -225,10 +397,30 @@ export class TerminalHandler {
     return {};
   }
 
+  /** Kill a managed terminal's command, whichever backend it uses. */
+  private killManaged(managed: ManagedTerminal): void {
+    if (managed.process) {
+      managed.process.kill('SIGTERM');
+      return;
+    }
+    if (managed.vsTerminal && !managed.exited) {
+      // Interrupt the running command (SIGINT via ^C). If it survives the
+      // grace period, dispose the whole terminal, which kills the process
+      // tree and resolves the exit promise via onDidCloseTerminal.
+      managed.vsTerminal.sendText('\u0003', false);
+      const terminal = managed.vsTerminal;
+      setTimeout(() => {
+        if (!managed.exited) {
+          terminal.dispose();
+        }
+      }, KILL_GRACE_MS);
+    }
+  }
+
   dispose(): void {
     for (const [, managed] of this.terminals) {
       try {
-        if (!managed.exited) {
+        if (!managed.exited && managed.process) {
           managed.process.kill('SIGKILL');
         }
         managed.vsTerminal?.dispose();

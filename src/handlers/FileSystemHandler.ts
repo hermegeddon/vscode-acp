@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { log, logError } from '../utils/Logger';
+import { resolveWorkspacePath } from '../utils/RemoteUri';
 
 import type {
   ReadTextFileRequest,
@@ -21,11 +22,13 @@ export class FileSystemHandler {
     log(`readTextFile: ${params.path}`);
 
     try {
-      const uri = vscode.Uri.file(params.path);
+      const uri = resolveWorkspacePath(params.path);
 
-      // Check if the file is open in an editor with unsaved changes
+      // Check if the file is open in an editor with unsaved changes.
+      // Compare full URIs (not fsPath) so remote documents match too.
+      const uriKey = uri.toString();
       const openDoc = vscode.workspace.textDocuments.find(
-        doc => doc.uri.fsPath === uri.fsPath
+        doc => doc.uri.toString() === uriKey || doc.uri.fsPath === uri.fsPath
       );
 
       let content: string;
@@ -62,7 +65,7 @@ export class FileSystemHandler {
     log(`writeTextFile: ${params.path}`);
 
     try {
-      const uri = vscode.Uri.file(params.path);
+      const uri = resolveWorkspacePath(params.path);
       const encoded = Buffer.from(params.content, 'utf-8');
 
       await vscode.workspace.fs.writeFile(uri, encoded);

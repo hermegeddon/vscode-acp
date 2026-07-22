@@ -31,8 +31,50 @@ A [Visual Studio Code extension](https://marketplace.visualstudio.com/items?item
 
 ## Requirements
 
+- VS Code 1.93+ (terminal shell integration API, used for Remote Development support)
 - Node.js 18+ (for spawning agent processes)
 - An ACP-compatible agent installed or available via `npx`
+
+## Remote Development (Remote-SSH, Dev Containers, Kubernetes, WSL)
+
+This extension declares `extensionKind: ["ui", "workspace"]`, so it can run in either
+extension host of a remote window:
+
+- **Installed on the remote** (classic behavior): the agent is spawned *inside* the
+  remote workspace (SSH host, container, pod). Use this when the agent CLI is
+  installed there.
+- **Installed locally** (*local agent mode*): the extension runs on your local
+  machine and spawns the agent **locally**, while the workspace lives on the remote —
+  including chained setups such as *Remote-SSH → "Attach to Running Kubernetes
+  Container"*. The agent's file reads/writes are serviced through
+  `vscode.workspace.fs` against the remote workspace, and the agent's
+  `terminal/*` requests run in real integrated terminals **on the remote** via the
+  VS Code terminal shell integration API. VS Code's own remote transport is the
+  tunnel; no extra networking is required.
+
+To force one location or the other, use the
+[`remote.extensionKind`](https://code.visualstudio.com/api/advanced-topics/remote-extensions#overriding-the-extension-kind)
+setting, e.g. `"remote.extensionKind": { "formulahendry.acp-client": ["workspace"] }`.
+
+Local agent mode notes:
+
+- The agent receives workspace paths as the remote sees them (POSIX). Agents that
+  support ACP client `fs` and `terminal` capabilities (rather than touching the
+  local disk directly) work best — commands they run through `terminal/*` execute
+  in the remote workspace.
+- Shell integration must activate in the remote terminal (bash/zsh/fish/pwsh are
+  supported by VS Code out of the box). If it doesn't activate within a few
+  seconds, terminal requests fail with a descriptive error.
+- Example: driving a WSL-hosted agent against a remote workspace from Windows:
+
+  ```json
+  "acp.agents": {
+    "Hermes Agent (WSL)": {
+      "command": "wsl.exe",
+      "args": ["-d", "my-distro", "--exec", "/home/me/.local/bin/hermes", "acp"]
+    }
+  }
+  ```
 
 ## Pre-configured Agents
 

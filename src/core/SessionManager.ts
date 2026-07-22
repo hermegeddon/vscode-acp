@@ -20,6 +20,7 @@ import { ConnectionManager, ConnectionInfo } from './ConnectionManager';
 import { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import { SessionHistoryStore } from './SessionHistoryStore';
 import { getAgentConfigs } from '../config/AgentConfig';
+import { workspaceCwdPath } from '../utils/RemoteUri';
 import { log, logError } from '../utils/Logger';
 import { sendEvent, sendError } from '../utils/TelemetryManager';
 
@@ -126,7 +127,9 @@ export class SessionManager extends EventEmitter {
   }
 
   private getWorkspaceCwd(): string {
-    const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    // For remote workspaces this returns the POSIX path as the remote
+    // filesystem sees it (uri.fsPath would mangle it on Windows).
+    const cwd = workspaceCwdPath();
     return cwd || process.cwd();
   }
 

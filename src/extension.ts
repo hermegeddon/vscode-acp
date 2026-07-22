@@ -11,6 +11,7 @@ import { ChatWebviewProvider } from './ui/ChatWebviewProvider';
 import { getAgentNames } from './config/AgentConfig';
 import { fetchRegistry } from './config/RegistryClient';
 import { log, logError, disposeChannels, getOutputChannel, getTrafficChannel } from './utils/Logger';
+import { workspaceCwdPath } from './utils/RemoteUri';
 import { initTelemetry, sendEvent } from './utils/TelemetryManager';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -38,7 +39,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push({ dispose: () => historyStore.dispose() });
 
   // --- UI ---
-  const workspaceCwd = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const workspaceCwd = () => workspaceCwdPath();
   const sessionTreeProvider = new SessionTreeProvider(sessionManager, historyStore, workspaceCwd);
   const treeView = vscode.window.createTreeView('acp-sessions', {
     treeDataProvider: sessionTreeProvider,

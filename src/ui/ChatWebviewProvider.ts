@@ -2535,10 +2535,11 @@ export class ChatWebviewProvider implements vscode.WebviewViewProvider {
    */
   attachFile(uri: vscode.Uri): void {
     if (this.view) {
+      const attachPath = uri.scheme === 'file' ? uri.fsPath : uri.path;
       this.view.webview.postMessage({
         type: 'file-attached',
-        path: uri.fsPath,
-        name: uri.fsPath.split(/[\\/]/).pop() || uri.fsPath,
+        path: attachPath,
+        name: attachPath.split(/[\\/]/).pop() || attachPath,
       });
       this.view.show?.(true);
     }

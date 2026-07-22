@@ -4,6 +4,17 @@ All notable changes to the "vscode-acp" extension will be documented in this fil
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.3.0] - 2026-07-22
+
+### Added
+- **Remote Development support ("local agent mode")**: the extension now declares `extensionKind: ["ui", "workspace"]`. When installed locally in a remote window (Remote-SSH, Dev Containers, attached Kubernetes containers, WSL — including chained setups like Remote-SSH → Attach to Running Kubernetes Container), the agent process is spawned on the local machine while all workspace effects land on the remote:
+  - `fs/read_text_file` / `fs/write_text_file` are resolved against the remote workspace authority (`vscode-remote://`) via `vscode.workspace.fs`.
+  - `terminal/*` requests run in real integrated terminals on the remote through the terminal shell integration API, with output capture and exit codes.
+  - Session `cwd` is reported as the remote POSIX path (no more `fsPath` backslash mangling on Windows).
+
+### Changed
+- Minimum VS Code version is now 1.93 (terminal shell integration API).
+
 ## [0.2.0] - 2026-05-16
 
 ### Added
