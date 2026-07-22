@@ -22,6 +22,38 @@ const SHELL_INTEGRATION_TIMEOUT_MS = 8000;
 /** Grace period between Ctrl+C and force-disposing the terminal on kill. */
 const KILL_GRACE_MS = 3000;
 
+/**
+ * Clean raw shell-integration terminal data into agent-friendly text.
+ *
+ * The shell integration API's read() stream contains raw terminal data:
+ * OSC 633 shell-integration markers, window-title/hyperlink OSC sequences,
+ * CSI styling/cursor codes, and shell prompt artifacts (e.g. zsh's
+ * inverse-video "%" partial-line marker followed by an erase dance). None
+ * of that is useful to an ACP agent consuming terminal/output.
+ */
+export function sanitizeTerminalOutput(raw: string): string {
+  let out = raw;
+  // zsh PROMPT_EOL_MARK: styled "%" emitted when output doesn't end in a
+  // newline, followed by padding spaces and carriage returns. Strip the
+  // exact styled pattern before generic CSI stripping so the bare "%"
+  // doesn't survive as fake output.
+  out = out.replace(/\x1b\[1m\x1b\[7m%\x1b\[27m\x1b\[1m\x1b\[0m[ \t]*\r?[ \t]*\r?/g, '');
+  // OSC sequences, terminated by BEL or ST: \x1b]633;... (shell
+  // integration), \x1b]0;... (titles), \x1b]8;... (hyperlinks), etc.
+  out = out.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+  // CSI sequences: colors, cursor movement, erase-line/screen.
+  out = out.replace(/\x1b\[[0-9;?:]*[ -/]*[@-~]/g, '');
+  // Remaining short escapes (keypad modes, charset selection).
+  out = out.replace(/\x1b[@-_=><]/g, '');
+  // Normalize line endings; lone \r (progress redraws) becomes a newline.
+  out = out.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  // Drop trailing whitespace per line (prompt padding) and collapse the
+  // blank tail left behind by the stripped prompt artifacts.
+  out = out.replace(/[ \t]+\n/g, '\n');
+  out = out.replace(/\n[\n ]*$/, '\n');
+  return out;
+}
+
 interface ManagedTerminal {
   id: string;
   /** Local backend: the spawned child process. */
@@ -331,7 +363,10 @@ export class TerminalHandler {
     }
 
     const response: TerminalOutputResponse = {
-      output: managed.output,
+      // Remote (shell-integration) terminals carry raw terminal data —
+      // clean it for agent consumption. Local child-process output is
+      // already plain.
+      output: managed.execution ? sanitizeTerminalOutput(managed.output) : managed.output,
       truncated: managed.truncated,
     };
 

@@ -2,12 +2,18 @@ import * as vscode from 'vscode';
 import { log, logError } from '../utils/Logger';
 import { resolveWorkspacePath } from '../utils/RemoteUri';
 
+import { RequestError } from '@agentclientprotocol/sdk';
 import type {
   ReadTextFileRequest,
   ReadTextFileResponse,
   WriteTextFileRequest,
   WriteTextFileResponse,
 } from '@agentclientprotocol/sdk';
+
+/** True when the error is VS Code's FileSystemError with the given code. */
+function isFsError(e: unknown, code: string): boolean {
+  return e instanceof vscode.FileSystemError && e.code === code;
+}
 
 /**
  * Handles ACP file system requests using VS Code's workspace filesystem API.
@@ -53,6 +59,16 @@ export class FileSystemHandler {
       return { content };
     } catch (e) {
       logError(`readTextFile failed: ${params.path}`, e);
+      // Surface a typed ACP "Resource not found" instead of a generic
+      // Internal error so agents get an actionable message (and agents with
+      // a local-fallback convention, e.g. for dirty-buffer-only clients,
+      // can recognize it).
+      if (isFsError(e, 'FileNotFound')) {
+        throw RequestError.resourceNotFound(params.path);
+      }
+      if (isFsError(e, 'NoPermissions')) {
+        throw new Error(`Permission denied reading ${params.path}`);
+      }
       throw e;
     }
   }
@@ -77,6 +93,16 @@ export class FileSystemHandler {
       return {};
     } catch (e) {
       logError(`writeTextFile failed: ${params.path}`, e);
+      if (isFsError(e, 'FileNotFound')) {
+        // For writes, FileNotFound means a missing parent directory.
+        throw new Error(
+          `Cannot write ${params.path}: parent directory does not exist. `
+          + 'Create it first (e.g. via the terminal: mkdir -p).',
+        );
+      }
+      if (isFsError(e, 'NoPermissions')) {
+        throw new Error(`Permission denied writing ${params.path}`);
+      }
       throw e;
     }
   }

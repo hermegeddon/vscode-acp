@@ -4,6 +4,12 @@ All notable changes to the "vscode-acp" extension will be documented in this fil
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.3.2] - 2026-07-22
+
+### Fixed
+- **Terminal output cleaning (remote backend)**: `terminal/output` from shell-integration terminals no longer contains raw terminal data — OSC 633 shell-integration markers, title/hyperlink OSC sequences, CSI styling/cursor codes, zsh's inverse-video `%` partial-line marker, and prompt padding are stripped; line endings are normalized.
+- **Typed filesystem errors**: `fs/read_text_file` on a missing file now returns ACP `Resource not found` instead of a generic `Internal error`; permission errors and missing-parent-directory writes get descriptive messages.
+
 ## [0.3.1] - 2026-07-22
 
 ### Fixed
